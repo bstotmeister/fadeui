@@ -107,8 +107,9 @@ FadeUI.SITUATIONS = {
 	{ key = "pvp",     label = "Battleground", tip = "In a battleground.",
 	  on = function() return InstanceType() == "pvp" end },
 	{ key = "flight",  label = "Flight path",  tip = "While you're on a flight path.",
-	  on = function() return UnitOnTaxi("player") end,
-	  events = { "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED" } },
+	  -- The player's flags change as the flight starts and ends. UnitOnTaxi is
+	  -- still the old value at PLAYER_CONTROL_LOST and PLAYER_CONTROL_GAINED.
+	  on = function() return UnitOnTaxi("player") end, events = { "UNIT_FLAGS" } },
 	{ key = "resting", label = "City or inn",  tip = "While you're resting, in a city or an inn.",
 	  on = function() return IsResting() end, events = { "PLAYER_UPDATE_RESTING" } },
 }
@@ -1614,7 +1615,10 @@ events:RegisterEvent("PET_BAR_HIDEGRID")
 local situationEvents = {}
 for _, s in ipairs(FadeUI.SITUATIONS) do
 	for _, e in ipairs(s.events or {}) do
-		if not situationEvents[e] then events:RegisterEvent(e) end
+		if not situationEvents[e] then
+			if e:find("^UNIT_") then events:RegisterUnitEvent(e, "player") -- the player's only
+			else events:RegisterEvent(e) end
+		end
 		situationEvents[e] = true
 	end
 end
