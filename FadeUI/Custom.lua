@@ -87,6 +87,10 @@ function FadeUI.RemoveCustomFrame(name)
 	db.modes[PREFIX .. name] = nil
 	db.hoverKeep[PREFIX .. name], db.hoverShow[PREFIX .. name] = nil, nil
 	db.times[PREFIX .. name] = nil
+	for sit, list in pairs(db.situations) do
+		list[PREFIX .. name] = nil
+		if next(list) == nil then db.situations[sit] = nil end
+	end
 	FadeUI.RebuildCustom()
 	FadeUI.Changed()
 end

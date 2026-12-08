@@ -3,7 +3,9 @@
 Auto hide the World of Warcraft UI out of combat for a clean, immersive screen. Each
 Blizzard element (action bars, player frame, minimap, chat...) can be shown **Always**,
 **In combat**, **Combat/Target**, **Out of combat**, or **Never**, like pressing Alt-Z
-but per element and automatic. Visibility is driven by secure state drivers, so
+but per element and automatic. Each element can also have its own settings in a
+**situation**: in a dungeon, a raid or a battleground, on a flight path, or in a city or inn.
+Visibility is driven by secure state drivers, so
 elements appear and disappear in combat without taint errors, and keybinds keep
 working on hidden bars.
 

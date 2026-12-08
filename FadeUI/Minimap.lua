@@ -203,7 +203,7 @@ function FadeUI.RefreshMinimap()
 	local active = FadeUI.IsActive()
 	local shownMap = db.minimapShown == "map"
 
-	local mode = FadeUI.BY_KEY.minimap.modes.byKey[db.modes.minimap]
+	local mode = FadeUI.BY_KEY.minimap.modes.byKey[FadeUI.ModeOf("minimap") or ""]
 	SetStateDriver(active and shownMap and mode and FadeUI.Driver(mode) or nil)
 
 	-- Only while FadeUI has the cluster hidden (Alt-Z hides UIParent, which leaves IsShown() true).
