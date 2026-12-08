@@ -83,6 +83,69 @@ function FadeUI.Driver(mode)
 end
 
 -------------------------------------------------------------------------------
+-- Situations
+--
+-- An element's settings (its mode, On hover and own fade times) are its Normal
+-- ones, unless the situation you're in has its own for it (db.situations, see
+-- Settings). The first situation in this list that's on is the one in use, so
+-- one higher up wins: a flight over a city is a Flight path. Each is checked
+-- again on its events and at each loading screen. To add one, add a line.
+-------------------------------------------------------------------------------
+
+local NORMAL = "normal" -- none of the situations below
+FadeUI.NORMAL = NORMAL
+
+local function InstanceType()
+	return select(2, GetInstanceInfo())
+end
+
+FadeUI.SITUATIONS = {
+	{ key = "dungeon", label = "Dungeon",      tip = "In a dungeon.",
+	  on = function() return InstanceType() == "party" end },
+	{ key = "raid",    label = "Raid",         tip = "In a raid.",
+	  on = function() return InstanceType() == "raid" end },
+	{ key = "pvp",     label = "Battleground", tip = "In a battleground.",
+	  on = function() return InstanceType() == "pvp" end },
+	{ key = "flight",  label = "Flight path",  tip = "While you're on a flight path.",
+	  -- The player's flags change as the flight starts and ends. UnitOnTaxi is
+	  -- still the old value at PLAYER_CONTROL_LOST and PLAYER_CONTROL_GAINED.
+	  on = function() return UnitOnTaxi("player") end, events = { "UNIT_FLAGS" } },
+	{ key = "resting", label = "City or inn",  tip = "While you're resting, in a city or an inn.",
+	  on = function() return IsResting() end, events = { "PLAYER_UPDATE_RESTING" } },
+}
+local SITUATION = {}
+FadeUI.SITUATIONS.byKey = SITUATION
+for _, s in ipairs(FadeUI.SITUATIONS) do SITUATION[s.key] = s end
+
+function FadeUI.SituationLabel(key)
+	return key == NORMAL and "Normal" or SITUATION[key] and SITUATION[key].label or key
+end
+
+-- The situation you're in, and one being tried out instead (see
+-- SetSimSituation). Not saved.
+local situation = NORMAL
+FadeUI.simSituation = nil
+
+-- The situation whose settings are in use.
+function FadeUI.GetSituation()
+	return FadeUI.simSituation or situation
+end
+
+-- Checks which situation you're in. Returns whether it changed.
+local function UpdateSituation()
+	local now = NORMAL
+	for _, s in ipairs(FadeUI.SITUATIONS) do
+		if s.on() then
+			now = s.key
+			break
+		end
+	end
+	if now == situation then return false end
+	situation = now
+	return true
+end
+
+-------------------------------------------------------------------------------
 -- Elements
 -------------------------------------------------------------------------------
 
@@ -249,6 +312,10 @@ local function Defaults(target)
 	target.hoverShow = { meter = true } -- element key -> true: shows whenever the mouse is over it
 	target.advanced = false        -- Advanced settings shown, and in use (see FadeTime)
 	target.times = {}              -- elements' own fade times, by key: { fadeIn, fadeOut, fadeDelay } (any of them), tenths of a second
+	-- Situations' own settings: situation key -> element key -> { mode, hoverKeep,
+	-- hoverShow, fadeIn, fadeOut, fadeDelay } (any of them; hover true or false).
+	-- What one leaves out is the same as Normal (modes, hoverKeep, hoverShow, times).
+	target.situations = {}
 	target.modes = {}
 	for _, el in ipairs(ELEMENTS) do
 		if not el.custom then target.modes[el.key] = el.default end
@@ -263,6 +330,26 @@ local function FillMissing(t)
 	end
 	for key, mode in pairs(d.modes) do
 		if not BY_KEY[key].modes.byKey[t.modes[key] or ""] then t.modes[key] = mode end
+	end
+	-- Situations' own settings only for situations and elements there are (custom
+	-- frames go by the settings' own list), with modes the element has.
+	if type(t.situations) ~= "table" then t.situations = {} end
+	local custom = {}
+	for _, name in ipairs(t.custom) do custom["custom:" .. name] = true end
+	for sit, list in pairs(t.situations) do
+		if SITUATION[sit] and type(list) == "table" then
+			for key, own in pairs(list) do
+				local el = BY_KEY[key]
+				local modes = custom[key] and MODE or el and not el.custom and el.modes.byKey
+				if modes and type(own) == "table" then
+					if own.mode ~= nil and not modes[own.mode] then own.mode = nil end
+					if next(own) == nil then list[key] = nil end
+				else
+					list[key] = nil
+				end
+			end
+		end
+		if not SITUATION[sit] or type(list) ~= "table" or next(list) == nil then t.situations[sit] = nil end
 	end
 end
 
@@ -287,6 +374,14 @@ local function CopySettings(from, to)
 	for key, own in pairs(from.times or {}) do
 		to.times[key] = {}
 		for field, t in pairs(own) do to.times[key][field] = t end
+	end
+	to.situations = {}
+	for sit, list in pairs(from.situations or {}) do
+		to.situations[sit] = {}
+		for key, own in pairs(list) do
+			to.situations[sit][key] = {}
+			for field, v in pairs(own) do to.situations[sit][key][field] = v end
+		end
 	end
 end
 
@@ -389,8 +484,21 @@ end
 --                       as a custom frame's is "custom:<frame>"); none means neither
 --   t.<element>=<in>/<out>/<delay>   Advanced: the element's own fade times
 --                       (keys escaped as for h.); an empty one, or none, means it has none
+--   s.<situation>.<element>=<mode>/<stay>/<show>/<in>/<out>/<delay>   a situation's
+--                       own settings for the element (key escaped as for h.; stay and
+--                       show 1 or 0); an empty one, or none, is the same as Normal
 local SHARE_VERSION = 1
 local TIME_FIELDS = { "fadeIn", "fadeOut", "fadeDelay" } -- in t.'s order
+local HOVER_FIELDS = { "hoverKeep", "hoverShow" } -- in s.'s order, after the mode and before the times
+
+-- A fade time from a profile string, in tenths of a second: kept to 0..MAX_TIME
+-- like SetTime, or nil if it isn't a number.
+local function ShareTime(s)
+	local n = tonumber(s)
+	if n and n == n and math.abs(n) ~= math.huge then
+		return math.min(FadeUI.MAX_TIME, math.max(0, math.floor(n + 0.5)))
+	end
+end
 
 local ANCHORS = { TOPLEFT = true, TOP = true, TOPRIGHT = true, LEFT = true, CENTER = true,
 	RIGHT = true, BOTTOMLEFT = true, BOTTOM = true, BOTTOMRIGHT = true }
@@ -448,6 +556,20 @@ function FadeUI.ExportProfile()
 			parts[#parts + 1] = "t." .. Escape(el.key) .. "=" .. table.concat(v, "/")
 		end
 	end
+	for _, s in ipairs(FadeUI.SITUATIONS) do
+		local list = db.situations[s.key] or {}
+		for _, el in ipairs(ELEMENTS) do
+			local own = list[el.key]
+			if own then
+				local v = { own.mode or "" }
+				for _, field in ipairs(HOVER_FIELDS) do
+					v[#v + 1] = own[field] == nil and "" or own[field] and 1 or 0
+				end
+				for _, field in ipairs(TIME_FIELDS) do v[#v + 1] = own[field] or "" end
+				parts[#parts + 1] = "s." .. s.key .. "." .. Escape(el.key) .. "=" .. table.concat(v, "/")
+			end
+		end
+	end
 	return "FadeUI:" .. SHARE_VERSION .. ":" .. table.concat(parts, ",")
 end
 
@@ -462,8 +584,8 @@ local function DecodeProfile(text)
 
 	local d = {}
 	Defaults(d)
-	local t = { enabled = db.enabled, modes = {}, custom = {}, hoverKeep = {}, hoverShow = {}, times = {} }
-	local used, customSeen, hover, times = 0, {}, {}, {}
+	local t = { enabled = db.enabled, modes = {}, custom = {}, hoverKeep = {}, hoverShow = {}, times = {}, situations = {} }
+	local used, customSeen, hover, times, situations = 0, {}, {}, {}, {}
 	for key, value in body:gmatch("([^,=]+)=([^,]*)") do
 		local kind, rest = key:match("^(%a)%.(.+)$")
 		local default = d[key]
@@ -486,16 +608,30 @@ local function DecodeProfile(text)
 				ok = true
 			end
 		elseif kind == "t" then
-			local own, i = {}, 0
+			local fields, i = {}, 0
 			for piece in (value .. "/"):gmatch("([^/]*)/") do
 				i = i + 1
-				local n = tonumber(piece)
-				if TIME_FIELDS[i] and n and n == n and math.abs(n) ~= math.huge then
-					own[TIME_FIELDS[i]] = math.min(FadeUI.MAX_TIME, math.max(0, math.floor(n + 0.5)))
+				if TIME_FIELDS[i] then fields[TIME_FIELDS[i]] = ShareTime(piece) end
+			end
+			if next(fields) then
+				times[#times + 1] = { key = Unescape(rest), own = fields }
+				ok = true
+			end
+		elseif kind == "s" then
+			local sit, elKey = rest:match("^(%w+)%.(.+)$")
+			local fields, i = {}, 0
+			for piece in (value .. "/"):gmatch("([^/]*)/") do
+				i = i + 1
+				if i == 1 then
+					if piece ~= "" then fields.mode = piece end -- checked against the element's modes by FillMissing
+				elseif HOVER_FIELDS[i - 1] then
+					if piece == "1" or piece == "0" then fields[HOVER_FIELDS[i - 1]] = piece == "1" end
+				elseif TIME_FIELDS[i - 3] then
+					fields[TIME_FIELDS[i - 3]] = ShareTime(piece)
 				end
 			end
-			if next(own) then
-				times[#times + 1] = { key = Unescape(rest), own = own }
+			if SITUATION[sit or ""] and next(fields) then
+				situations[#situations + 1] = { sit = sit, key = Unescape(elKey), own = fields }
 				ok = true
 			end
 		elseif type(default) == "boolean" and key ~= "enabled" then
@@ -511,8 +647,8 @@ local function DecodeProfile(text)
 		end
 		if ok then used = used + 1 end
 	end
-	-- Hover and times go on elements this version has, and on the string's own
-	-- custom frames.
+	-- Hover, times and situations' settings go on elements this version has, and
+	-- on the string's own custom frames.
 	local function Known(key)
 		local el, frame = BY_KEY[key], key:match("^custom:(.+)$")
 		return (el and not el.custom) or (frame and customSeen[frame])
@@ -525,6 +661,12 @@ local function DecodeProfile(text)
 	end
 	for _, x in ipairs(times) do
 		if Known(x.key) then t.times[x.key] = x.own end
+	end
+	for _, x in ipairs(situations) do
+		if Known(x.key) then
+			t.situations[x.sit] = t.situations[x.sit] or {}
+			t.situations[x.sit][x.key] = x.own
+		end
 	end
 	if used == 0 then return nil, "That profile string is empty or damaged." end
 	FillMissing(t)
@@ -598,14 +740,42 @@ function FadeUI.HistorySize()
 	return #h.undo, #h.redo
 end
 
--- An element's fade time, in tenths of a second. `field` is "fadeIn", "fadeOut"
--- or "fadeDelay". With Advanced on, an element can have its own; otherwise (or
--- for no element) it's the one for everything.
+-- An element's own settings in a situation (by default, the one in use), if
+-- it has any there (see Situations).
+local function Own(key, sit)
+	local list = db and db.situations[sit or FadeUI.GetSituation()]
+	return list and list[key]
+end
+
+-- An element's mode in a situation (by default, the one in use): its own
+-- there, or else its Normal one.
+function FadeUI.ModeOf(key, sit)
+	local own = Own(key, sit)
+	return own and own.mode or db and db.modes[key]
+end
+
+-- Whether an element has Stay ("hoverKeep") or Show ("hoverShow") on in a
+-- situation (by default, the one in use).
+function FadeUI.HoverOf(field, key, sit)
+	local own = Own(key, sit)
+	if own and own[field] ~= nil then return own[field] end
+	return db and db[field][key] and true or false
+end
+
+-- An element's fade time in a situation (by default, the one in use), in
+-- tenths of a second. `field` is "fadeIn", "fadeOut" or "fadeDelay". With
+-- Advanced on, an element can have its own, in the situation or in Normal;
+-- otherwise (or for no element) it's the one for everything.
 -- Not named GetTime, which would hide the game's clock from the rest of this file.
-local function FadeTime(key, field)
+local function FadeTime(key, field, sit)
 	if not db then return 0 end
-	local own = db.advanced and key and db.times[key]
-	return own and own[field] or db[field] or 0
+	if db.advanced and key then
+		local own = Own(key, sit)
+		if own and own[field] then return own[field] end
+		own = db.times[key]
+		if own and own[field] then return own[field] end
+	end
+	return db[field] or 0
 end
 FadeUI.GetTime = FadeTime
 
@@ -693,12 +863,13 @@ local dragging = false
 local keybinding = false
 
 -- An element with Stay (db.hoverKeep) stays shown while the mouse is over it,
--- and one with Show (db.hoverShow) shows whenever it is (see HoverCheck).
+-- and one with Show (db.hoverShow) shows whenever it is (see HoverCheck). A
+-- situation can have its own (see HoverOf).
 local hovered = {} -- element key -> true while the mouse is over it
 
 -- Whether hover holds an element shown. `isShown` is whether it's shown now.
 function FadeUI.HoverHolds(key, isShown)
-	return hovered[key] and db and (db.hoverShow[key] or db.hoverKeep[key] and isShown) and true or false
+	return hovered[key] and db and (FadeUI.HoverOf("hoverShow", key) or FadeUI.HoverOf("hoverKeep", key) and isShown) and true or false
 end
 
 -- The holder's state driver changed to "show" or "hide". Secure holders run
@@ -986,7 +1157,7 @@ local function ChatIdleCheck()
 		chatTimer:Cancel()
 		chatTimer = nil
 	end
-	local timeout = db and db.modes.chat == "active" and (db.chatIdle or 0) / 10 or 0
+	local timeout = db and FadeUI.ModeOf("chat") == "active" and (db.chatIdle or 0) / 10 or 0
 	local left = chatLastActive + timeout - GetTime()
 	if timeout > 0 and left > 0 then chatTimer = C_Timer.NewTimer(left, ChatIdleCheck) end
 	local idle = timeout > 0 and left <= 0
@@ -1096,7 +1267,7 @@ end
 local function HoverCheck()
 	for _, el in ipairs(ELEMENTS) do
 		local key = el.key
-		local over = (db.hoverKeep[key] or db.hoverShow[key]) and MouseOverElement(el) or nil
+		local over = (FadeUI.HoverOf("hoverKeep", key) or FadeUI.HoverOf("hoverShow", key)) and MouseOverElement(el) or nil
 		if over ~= hovered[key] then
 			hovered[key] = over
 			FadeUI.UpdatePeek(key, true)
@@ -1110,7 +1281,7 @@ local function UpdateHoverTicker(active)
 	local want = false
 	if active then
 		for _, el in ipairs(ELEMENTS) do
-			if db.hoverKeep[el.key] or db.hoverShow[el.key] then
+			if FadeUI.HoverOf("hoverKeep", el.key) or FadeUI.HoverOf("hoverShow", el.key) then
 				want = true
 				break
 			end
@@ -1147,7 +1318,7 @@ function FadeUI.Apply()
 	local seen = {} -- frame -> true once an element has it
 	for _, el in ipairs(ELEMENTS) do
 		el.found = 0
-		local mode = el.modes.byKey[db.modes[el.key]] or el.modes.byKey.always
+		local mode = el.modes.byKey[FadeUI.ModeOf(el.key) or ""] or el.modes.byKey.always
 		local driver = FadeUI.Driver(mode)
 		-- The map replaces the normal minimap while shown (Minimap.lua), so the cluster stays hidden.
 		if el.key == "minimap" and db.minimapShown == "map" then driver = "hide" end
@@ -1249,26 +1420,62 @@ function FadeUI.SetHelper(field, on)
 	FadeUI.Changed()
 end
 
-function FadeUI.SetMode(key, mode)
-	if not (db and BY_KEY[key] and BY_KEY[key].modes.byKey[mode]) then return end
-	db.modes[key] = mode
+-- The setters below take an optional `sit`: a situation to change the setting
+-- in, rather than Normal. There, nil puts it back to the same as Normal.
+
+-- Sets (or with nil, clears) one of an element's own settings in a situation.
+local function SetOwn(sit, key, field, value)
+	local list = db.situations[sit] or {}
+	local own = list[key] or {}
+	own[field] = value
+	list[key] = next(own) and own or nil
+	db.situations[sit] = next(list) and list or nil
+end
+
+function FadeUI.SetMode(key, mode, sit)
+	if not (db and BY_KEY[key]) then return end
+	if mode ~= nil and not BY_KEY[key].modes.byKey[mode] then return end
+	if SITUATION[sit or ""] then
+		SetOwn(sit, key, "mode", mode)
+	elseif mode then
+		db.modes[key] = mode
+	else
+		return
+	end
 	FadeUI.Changed()
 end
 
 -- `field` is "hoverKeep" (Stay) or "hoverShow" (Show).
-function FadeUI.SetHover(field, key, on)
+function FadeUI.SetHover(field, key, on, sit)
 	if not (db and BY_KEY[key] and (field == "hoverKeep" or field == "hoverShow")) then return end
-	db[field][key] = on and true or nil
+	if SITUATION[sit or ""] then
+		if on ~= nil then on = on and true or false end
+		SetOwn(sit, key, field, on)
+	else
+		db[field][key] = on and true or nil
+	end
 	FadeUI.Changed()
 end
 
 -- `only` (optional) is a set of element keys to limit it to, e.g. search matches.
-function FadeUI.SetAll(mode, only)
+function FadeUI.SetAll(mode, only, sit)
 	if not (db and MODE[mode]) then return end
 	for _, el in ipairs(ELEMENTS) do
 		-- chat only takes the modes it has
-		if el.modes.byKey[mode] and (not only or only[el.key]) then db.modes[el.key] = mode end
+		if el.modes.byKey[mode] and (not only or only[el.key]) then
+			if SITUATION[sit or ""] then SetOwn(sit, el.key, "mode", mode) else db.modes[el.key] = mode end
+		end
 	end
+	FadeUI.Changed()
+end
+
+-- Puts an element (or with no `key`, every element) back to the same as
+-- Normal in a situation.
+function FadeUI.ClearSituation(sit, key)
+	local list = db and db.situations[sit or ""]
+	if not list then return end
+	if key then list[key] = nil end
+	if not key or next(list) == nil then db.situations[sit] = nil end
 	FadeUI.Changed()
 end
 
@@ -1301,6 +1508,15 @@ function FadeUI.SetSimCombat(on)
 	FadeUI.simCombat = on
 	Print(on and "simulating combat. Type |cffffff00/fui combat|r again to stop."
 		or "combat simulation ended.")
+	FadeUI.Changed()
+end
+
+-- Acts as if you're in a situation (a key from SITUATIONS, or NORMAL), to try
+-- out its settings. nil goes back to the one you're in.
+function FadeUI.SetSimSituation(key)
+	if key ~= nil and key ~= NORMAL and not SITUATION[key] then return end
+	if key == FadeUI.simSituation then return end
+	FadeUI.simSituation = key
 	FadeUI.Changed()
 end
 
@@ -1338,9 +1554,13 @@ function FadeUI.SetTime(field, seconds)
 end
 
 -- An element's own fade time (see FadeTime). `seconds` nil goes back to the one
--- for everything.
-function FadeUI.SetElementTime(key, field, seconds)
+-- for everything (in a situation: to the element's Normal one).
+function FadeUI.SetElementTime(key, field, seconds, sit)
 	if not db then return end
+	if SITUATION[sit or ""] then
+		SetOwn(sit, key, field, type(seconds) == "number" and Tenths(seconds) or nil)
+		return FadeUI.Changed()
+	end
 	local own = db.times[key]
 	if type(seconds) == "number" then
 		own = own or {}
@@ -1390,6 +1610,18 @@ events:RegisterEvent("ACTIONBAR_SHOWGRID") -- something that can go on an action
 events:RegisterEvent("ACTIONBAR_HIDEGRID") -- ...and was dropped
 events:RegisterEvent("PET_BAR_SHOWGRID")   -- the same, for pet actions
 events:RegisterEvent("PET_BAR_HIDEGRID")
+-- Each situation's own events (see Situations). All of them are checked again
+-- at each loading screen too.
+local situationEvents = {}
+for _, s in ipairs(FadeUI.SITUATIONS) do
+	for _, e in ipairs(s.events or {}) do
+		if not situationEvents[e] then
+			if e:find("^UNIT_") then events:RegisterUnitEvent(e, "player") -- the player's only
+			else events:RegisterEvent(e) end
+		end
+		situationEvents[e] = true
+	end
+end
 
 local firstRun = false
 local lostProfile -- the deleted profile this character was using, told at login
@@ -1455,6 +1687,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
 
 	elseif event == "PLAYER_LOGIN" then
 		loggedIn = true
+		UpdateSituation()
 		chatLastActive = GetTime()
 		-- Before anything is hidden, so frames another addon takes over (Blizzard
 		-- chat, with Chattynator) are never touched.
@@ -1540,8 +1773,13 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		end
 
 	elseif event == "PLAYER_ENTERING_WORLD" then
+		UpdateSituation()
 		FadeUI.Apply()
 		RemoveOldMacros()
+
+	elseif situationEvents[event] then
+		-- A situation being tried out stays until it's ended (SetSimSituation).
+		if UpdateSituation() and not FadeUI.simSituation then FadeUI.Apply() end
 
 	elseif event == "UPDATE_MACROS" then
 		-- The macro list may only arrive after login.
@@ -1609,6 +1847,24 @@ SlashCmdList.FADEUI = function(msg)
 			or "helper icon locked. It appears when a spell fails out of range, short on resource or on cooldown.")
 	elseif cmd == "combat" then
 		FadeUI.SetSimCombat(not FadeUI.simCombat)
+	elseif cmd == "situation" then
+		local name = (msg:match("^%S+%s+(.+)$") or ""):lower()
+		local key = name == NORMAL and NORMAL or nil
+		for _, s in ipairs(FadeUI.SITUATIONS) do
+			if name == s.key or name == s.label:lower() then key = s.key end
+		end
+		if key then
+			FadeUI.SetSimSituation(key)
+			Print("simulating the situation %s. Type |cffffff00/fui situation|r to stop.", FadeUI.SituationLabel(key))
+		elseif name == "" and FadeUI.simSituation then
+			FadeUI.SetSimSituation(nil)
+			Print("situation simulation ended: you're in %s.", FadeUI.SituationLabel(FadeUI.GetSituation()))
+		else
+			local list = {}
+			for _, s in ipairs(FadeUI.SITUATIONS) do list[#list + 1] = s.label end
+			Print("you're in %s. Type |cffffff00/fui situation <name>|r to try out Normal, %s.",
+				FadeUI.SituationLabel(FadeUI.GetSituation()), table.concat(list, ", "))
+		end
 	else
 		Print("commands:")
 		Print("  /fui - open the options window")
@@ -1616,6 +1872,7 @@ SlashCmdList.FADEUI = function(msg)
 		Print("  /fui range - unlock (to move) or lock the range/resource/cooldown helper icon")
 		Print("  /fui profile [name] - list your profiles, or switch to one")
 		Print("  /fui combat - simulate combat (or stop), to try out your settings")
+		Print("  /fui situation [name] - simulate a situation, such as Raid (or stop)")
 		Print("  /fui reset - reset the current profile to default settings")
 	end
 end

@@ -9,6 +9,7 @@ Built for **WoW Forever**. It's like pressing Alt-Z, but automatic and element b
 ## Why FadeUI
 
 - **Your rules, element by element:** over 30 Blizzard UI elements, each with its own visibility mode.
+- **Situations:** different settings in dungeons, raids, battlegrounds, on flight paths and in town.
 - **Immersive by default:** a clean, minimal screen while you quest, gather or stand in town, with no clutter until it matters.
 - **Play with hidden action bars:** spell helpers show when a spell is out of range, on cooldown or short on mana, and keybinds keep working.
 - **A minimap that stays out of the way:** keep just the herb and ore nodes, or a borderless circular map.
@@ -27,6 +28,10 @@ Every element gets one of five modes:
 - **Never**: always hidden while FadeUI is on. Keybinds on hidden action bars still work.
 
 Chat has its own modes instead: **Always**, **When active** (hides after a set number of idle seconds and comes back with the next message), or **While typing**.
+
+## Different settings in raids, dungeons and battlegrounds
+
+Want your raid frames always up in a raid, or nothing at all on a flight path? Pick a **situation** at the top of the list: **Dungeon**, **Raid**, **Battleground**, **Flight path** or **City or inn**. There you can give any element its own mode, On hover and fade times. Everything you don't change there is the same as **Normal**, your usual settings, and FadeUI switches by itself as you go from one situation to another. Type `/fui situation raid` to try a situation out without being in one.
 
 ## Hide action bars, unit frames, minimap, chat and more
 

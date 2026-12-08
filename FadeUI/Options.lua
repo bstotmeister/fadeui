@@ -11,7 +11,7 @@ local BTN_HI  = { 0.190, 0.190, 0.220 }
 local ACCENT  = { 0.400, 0.800, 1.000 }
 local MUTED   = { 0.560, 0.560, 0.600 }
 
-local WIDTH, HEIGHT = 830, 640
+local WIDTH, HEIGHT = 830, 666
 local PAD = 16
 local LABEL_W = 196
 local SEG_W, SEG_H, SEG_GAP = 96, 20, 3
@@ -38,6 +38,17 @@ local win
 local rows = {}
 local groups = {} -- { title, header, rows } per group, for the search filter
 local refs = {}
+
+-- The situation whose settings the list shows and changes: Normal, or one of
+-- FadeUI.SITUATIONS (see Situations in Core.lua). The window opens on Normal.
+local NORMAL = FadeUI.NORMAL
+local editing = NORMAL
+
+-- An element's own settings in the situation being edited, if it has any.
+local function Own(key)
+	local list = FadeUI.GetDB().situations[editing]
+	return list and list[key]
+end
 
 -------------------------------------------------------------------------------
 -- Small widget kit (plain textures, no Blizzard templates)
@@ -81,12 +92,17 @@ local function Tooltip(owner, title, body)
 	owner:HookScript("OnLeave", function() GameTooltip:Hide() end)
 end
 
--- A flat button. `color` (optional) is used as the fill when it is active.
+-- A flat button. `color` (optional) is used as the fill when it is active,
+-- and faintly when it's inherited (a situation's mode that's the same as Normal).
 local function Paint(b)
 	local c
 	if b.active then
 		c = b.color or ACCENT
 		b.label:SetTextColor(1, 1, 1)
+	elseif b.inherited then
+		local m, f = b.color or ACCENT, b.hover and 0.5 or 0.35
+		c = { BTN[1] + (m[1] - BTN[1]) * f, BTN[2] + (m[2] - BTN[2]) * f, BTN[3] + (m[3] - BTN[3]) * f }
+		b.label:SetTextColor(0.85, 0.85, 0.85)
 	else
 		c = b.hover and BTN_HI or BTN
 		b.label:SetTextColor(b.hover and 0.95 or 0.72, b.hover and 0.95 or 0.72, b.hover and 0.95 or 0.75)
@@ -109,8 +125,9 @@ local function Button(parent, label, w, h, onClick, color)
 	return b
 end
 
-local function SetActive(b, on)
+local function SetActive(b, on, inherited)
 	b.active = on and true or false
+	b.inherited = not b.active and inherited and true or false
 	Paint(b)
 end
 
@@ -124,6 +141,7 @@ local function Checkbox(parent, label, onClick)
 	mark:SetPoint("TOPLEFT", 3, -3)
 	mark:SetPoint("BOTTOMRIGHT", -3, 3)
 	c:SetCheckedTexture(mark)
+	c.mark = mark
 	c.text = Text(c, "GameFontHighlight", label)
 	c.text:SetPoint("LEFT", c, "RIGHT", 8, 0)
 	c:SetHitRectInsets(0, -(c.text:GetStringWidth() + 12), 0, 0)
@@ -161,7 +179,7 @@ local function SecondsBox(parent, field, row)
 			if not self.row then
 				FadeUI.SetTime(self.field, n)
 			elseif text == "" or n then -- empty: back to the time for every element
-				FadeUI.SetElementTime(self.row.el.key, self.field, n)
+				FadeUI.SetElementTime(self.row.el.key, self.field, n, editing)
 			end
 		end
 		self.cancel = nil
@@ -251,8 +269,7 @@ local HOVER = {
 -- the mouse was over it, with On hover).
 local function TimeUnused(el, field)
 	if field == "fadeDelay" then
-		local db = FadeUI.GetDB()
-		return el.key == "chat" and not (db.hoverKeep.chat or db.hoverShow.chat)
+		return el.key == "chat" and not (FadeUI.HoverOf("hoverKeep", "chat", editing) or FadeUI.HoverOf("hoverShow", "chat", editing))
 			and "Chat hides as soon as it's idle or you stop typing, so this only applies with On hover, after the mouse leaves it."
 	end
 	return el.direct and (el.label .. " shows and hides without fading, so this does nothing.")
@@ -289,24 +306,42 @@ local function ElementRow(parent, el)
 		return table.concat(lines, "\n\n")
 	end)
 
+	-- In a situation, clicking the element's own mode there again puts it back
+	-- to the same as Normal.
 	row.segs = {}
 	for i, mode in ipairs(el.modes) do
 		local b = Button(row, mode.label, SEG_W, SEG_H, function()
-			FadeUI.SetMode(row.el.key, mode.key)
+			local own = Own(row.el.key)
+			FadeUI.SetMode(row.el.key, not (own and own.mode == mode.key) and mode.key or nil, editing)
 		end, mode.color)
 		b:SetPoint("LEFT", LABEL_W + (i - 1) * (SEG_W + SEG_GAP), 0)
 		b.mode = mode
-		Tooltip(b, function() return row.el.label .. ": " .. mode.label end, mode.tip)
+		Tooltip(b, function() return row.el.label .. ": " .. mode.label end, function()
+			local own, sit = Own(row.el.key), FadeUI.SituationLabel(editing)
+			if own and own.mode == mode.key then
+				return mode.tip .. "\n\nSet for " .. sit .. " only. Click again to go back to the same as Normal."
+			elseif editing ~= NORMAL and not (own and own.mode) and FadeUI.GetDB().modes[row.el.key] == mode.key then
+				return mode.tip .. "\n\nThe same as Normal. Click to set it for " .. sit .. " only."
+			end
+			return mode.tip
+		end)
 		row.segs[i] = b
 	end
 
 	-- Stay and Show, in their columns at the end of the row.
 	row.hover = {}
 	for i, info in ipairs(HOVER) do
-		local c = Checkbox(row, "", function(self) FadeUI.SetHover(info.field, row.el.key, self:GetChecked()) end)
+		local c = Checkbox(row, "", function(self) FadeUI.SetHover(info.field, row.el.key, self:GetChecked(), editing) end)
 		c:SetPoint("LEFT", HOVER_X + (i - 1) * HOVER_W + (HOVER_W - 16) / 2, 0)
 		c.field = info.field
-		Tooltip(c, function() return row.el.label .. ": " .. info.title end, info.tip)
+		Tooltip(c, function() return row.el.label .. ": " .. info.title end, function()
+			if editing == NORMAL then return info.tip end
+			local own, sit = Own(row.el.key), FadeUI.SituationLabel(editing)
+			if own and own[info.field] ~= nil then
+				return info.tip .. "\n\nSet for " .. sit .. " only. The button by its name puts it back to the same as Normal."
+			end
+			return info.tip .. "\n\nThe same as Normal (a grey tick if it's on). Clicking sets it for " .. sit .. " only."
+		end)
 		row.hover[i] = c
 	end
 
@@ -320,6 +355,21 @@ local function ElementRow(parent, el)
 		Tooltip(remove, function() return "Remove " .. row.el.label end,
 			"FadeUI stops hiding this frame, and it goes back to normal.")
 	end
+
+	-- In a situation where the element has settings of its own, a button at the
+	-- end of its label (before a custom frame's x) puts them back to Normal's.
+	row.reset = CreateFrame("Button", nil, row)
+	row.reset:SetSize(16, 16)
+	row.reset:SetPoint("LEFT", LABEL_W - (el.custom and 48 or 26), 0)
+	row.reset:SetNormalTexture("Interface\\Buttons\\UI-RefreshButton")
+	row.reset:SetHighlightTexture("Interface\\Buttons\\UI-RefreshButton", "ADD")
+	row.reset:SetFrameLevel(name:GetFrameLevel() + 1)
+	row.reset:SetScript("OnClick", function() FadeUI.ClearSituation(editing, row.el.key) end)
+	Tooltip(row.reset, "Same as Normal", function()
+		return "Puts " .. row.el.label .. " back to the same as Normal in " .. FadeUI.SituationLabel(editing)
+			.. ": its mode, On hover and fade times."
+	end)
+	row.reset:Hide()
 
 	-- Chat's idle time sits in its row, after its buttons.
 	if el.key == "chat" then
@@ -365,8 +415,9 @@ local function ElementRow(parent, el)
 		local e = SecondsBox(row, info.field, row)
 		e:SetPoint("LEFT", TIMES_X + (i - 1) * (TIME_W + TIME_GAP), 0)
 		Tooltip(e, function() return row.el.label .. ": " .. info.label:lower() end, function()
-			local lines = { info.tip, ("Leave it empty to use the %s time at the top (%gs)."):format(
-				info.label, (FadeUI.GetDB()[info.field] or 0) / 10) }
+			local lines = { info.tip, editing == NORMAL
+				and ("Leave it empty to use the %s time at the top (%gs)."):format(info.label, (FadeUI.GetDB()[info.field] or 0) / 10)
+				or ("Leave it empty to use the same as Normal (%gs)."):format(FadeUI.GetTime(row.el.key, info.field, NORMAL) / 10) }
 			local unused = TimeUnused(row.el, info.field)
 			if unused then table.insert(lines, 1, "|cffff6060" .. unused .. "|r") end
 			return table.concat(lines, "\n\n")
@@ -1099,6 +1150,42 @@ local function Build()
 	refs.status:SetPoint("RIGHT", -PAD, 0)
 	refs.status:SetJustifyH("LEFT")
 
+	-- Situations: a tab for each, to show and change its settings in the list.
+	-- A dot marks the one in use, and a number how many elements have their own
+	-- settings in it.
+	y = y - 26
+	local sitLabel = Text(win, "GameFontHighlight", "Situation:")
+	sitLabel:SetPoint("TOPLEFT", PAD, y - 3)
+	refs.tabs = {}
+	local keys = { NORMAL }
+	for _, sit in ipairs(FadeUI.SITUATIONS) do keys[#keys + 1] = sit.key end
+	for i, key in ipairs(keys) do
+		local b = Button(win, FadeUI.SituationLabel(key), 100, SEG_H, function()
+			editing = key
+			FadeUI.RefreshOptions()
+		end)
+		b:SetPoint("LEFT", i == 1 and sitLabel or refs.tabs[i - 1], "RIGHT", i == 1 and 8 or SEG_GAP, 0)
+		b.key = key
+		b.now = b:CreateTexture(nil, "OVERLAY")
+		b.now:SetSize(5, 5)
+		b.now:SetPoint("TOPRIGHT", -3, -3)
+		Tooltip(b, FadeUI.SituationLabel(key), function()
+			local tip = key == NORMAL
+				and "Each element's usual settings: in the open world, and anywhere no situation covers, such as an arena or a delve. A situation uses them for every element you don't change in it."
+				or FadeUI.SITUATIONS.byKey[key].tip .. " Elements you don't change here are the same as in Normal, shown faint."
+			if key == FadeUI.GetSituation() then
+				tip = tip .. (FadeUI.simSituation and "\n\n|cffffd200Simulated now|r (/fui situation)." or "\n\n|cff60ff60In use now.|r")
+			end
+			return tip
+		end)
+		refs.tabs[i] = b
+	end
+	refs.clearSituation = Button(win, "Clear", 56, SEG_H, function() FadeUI.ClearSituation(editing) end)
+	refs.clearSituation:SetPoint("LEFT", refs.tabs[#refs.tabs], "RIGHT", 8, 0)
+	Tooltip(refs.clearSituation, "Clear", function()
+		return "Puts every element in " .. FadeUI.SituationLabel(editing) .. " back to the same as Normal."
+	end)
+
 	-- Column headers: click one to set every element to that mode
 	-- (with room above for the "On hover" label over Stay and Show)
 	y = y - 38
@@ -1118,9 +1205,12 @@ local function Build()
 		fs:SetPoint("CENTER")
 		h:SetScript("OnEnter", function() fs:SetTextColor(ACCENT[1], ACCENT[2], ACCENT[3]) end)
 		h:SetScript("OnLeave", function() fs:SetTextColor(0.5, 0.5, 0.5) end)
-		h:SetScript("OnClick", function() FadeUI.SetAll(mode.key, refs.matches) end)
-		Tooltip(h, "Set all: " .. mode.label, "Set every element in the list to \"" .. mode.label
-			.. "\". While searching, only the elements that match.")
+		h:SetScript("OnClick", function() FadeUI.SetAll(mode.key, refs.matches, editing) end)
+		Tooltip(h, "Set all: " .. mode.label, function()
+			return "Set every element in the list to \"" .. mode.label .. "\""
+				.. (editing ~= NORMAL and (" in " .. FadeUI.SituationLabel(editing)) or "")
+				.. ". While searching, only the elements that match."
+		end)
 	end
 	for i, info in ipairs(HOVER) do
 		local h = CreateFrame("Frame", nil, cols)
@@ -1337,12 +1427,36 @@ function FadeUI.RefreshOptions()
 		if not e:HasFocus() then e:SetText(("%g"):format((db[e.field] or 0) / 10)) end
 	end
 
+	-- Situation tabs: the one being edited, the one in use (orange while
+	-- simulated) and how many elements have their own settings in each.
+	local inUse = FadeUI.GetSituation()
+	for _, b in ipairs(refs.tabs) do
+		local n = 0
+		for _ in pairs(db.situations[b.key] or {}) do n = n + 1 end
+		b.label:SetText(FadeUI.SituationLabel(b.key) .. (n > 0 and (" (%d)"):format(n) or ""))
+		SetActive(b, b.key == editing)
+		b.now:SetShown(b.key == inUse)
+		if FadeUI.simSituation then b.now:SetColorTexture(1, 0.6, 0.2, 1) else b.now:SetColorTexture(0.38, 1, 0.38, 1) end
+	end
+	local canClear = editing ~= NORMAL and db.situations[editing] ~= nil
+	refs.clearSituation:SetEnabled(canClear)
+	refs.clearSituation:SetAlpha(canClear and 1 or 0.45)
+
+	-- Rows show the situation being edited. There, what an element doesn't have
+	-- its own is the same as Normal: its mode faint, a grey tick, a time's hint.
+	local sitTab = editing ~= NORMAL
 	for _, row in ipairs(rows) do
 		if not row.spare then -- spare: an unused custom frame row
-			local current = db.modes[row.el.key]
+			local key = row.el.key
+			local own = sitTab and Own(key) or nil
+			local current = FadeUI.ModeOf(key, editing)
 			local missing = row.el.found == 0
 			for _, b in ipairs(row.segs) do
-				SetActive(b, b.mode.key == current)
+				if sitTab and not (own and own.mode) then
+					SetActive(b, false, b.mode.key == current)
+				else
+					SetActive(b, b.mode.key == current)
+				end
 				b:SetAlpha(missing and 0.45 or 1)
 			end
 			if row.idle then row.idle:SetAlpha(current == "active" and 1 or 0.45) end
@@ -1353,27 +1467,36 @@ function FadeUI.RefreshOptions()
 			if row.barsDrag then row.barsDrag:SetChecked(db.barsDrag) end
 			-- They do nothing in Always mode, and Show covers Stay.
 			local off = missing or current == "always"
-			local showOn = db.hoverShow[row.el.key]
+			local showOn = FadeUI.HoverOf("hoverShow", key, editing)
 			for _, c in ipairs(row.hover) do
-				c:SetChecked(db[c.field][row.el.key] and true or false)
+				local m = sitTab and not (own and own[c.field] ~= nil) and MUTED or ACCENT
+				c.mark:SetColorTexture(m[1], m[2], m[3], 1)
+				c:SetChecked(FadeUI.HoverOf(c.field, key, editing))
 				c:SetAlpha((off or (c.field == "hoverKeep" and showOn)) and 0.45 or 1)
 			end
-			local own = db.times[row.el.key]
+			local times = db.times[key]
+			if sitTab then times = own end
 			for _, e in ipairs(row.times) do
 				e:SetShown(db.advanced)
 				if db.advanced then
-					local t = own and own[e.field]
+					local t = times and times[e.field]
 					if not e:HasFocus() then e:SetText(t and ("%g"):format(t / 10) or "") end
-					e.hint:SetText(("%g"):format((db[e.field] or 0) / 10))
+					local inherited = sitTab and FadeUI.GetTime(key, e.field, NORMAL) or db[e.field] or 0
+					e.hint:SetText(("%g"):format(inherited / 10))
 					e:SetAlpha((missing or TimeUnused(row.el, e.field)) and 0.45 or 1)
 				end
 			end
+			row.reset:SetShown(own ~= nil)
 			if missing then
 				row.label:SetText(row.el.label .. " |cff777777(not found)|r")
 				row.label:SetTextColor(0.5, 0.5, 0.5)
 			else
 				row.label:SetText(row.el.label)
-				row.label:SetTextColor(0.92, 0.92, 0.92)
+				if own then
+					row.label:SetTextColor(ACCENT[1], ACCENT[2], ACCENT[3])
+				else
+					row.label:SetTextColor(0.92, 0.92, 0.92)
+				end
 			end
 		end
 	end
@@ -1387,6 +1510,9 @@ function FadeUI.RefreshOptions()
 		status = "FadeUI is |cffff6060off|r: your normal UI is showing. Tick the box above, or use your keybind, to turn it on."
 	elseif FadeUI.simCombat then
 		status = "|cffff6060Simulating combat:|r everything shows and hides as it would in a fight. Click End combat to stop."
+	elseif FadeUI.simSituation then
+		status = "|cffffd200Simulating " .. FadeUI.SituationLabel(FadeUI.simSituation)
+			.. ":|r its settings are in use. Type |cffffff00/fui situation|r to stop."
 	else
 		status = "FadeUI is |cff60ff60on|r. Hidden elements can't be seen or clicked, but their keybinds still work."
 	end
@@ -1428,6 +1554,7 @@ function FadeUI_OpenOptions()
 	if win:IsShown() then
 		win:Hide()
 	else
+		editing = NORMAL
 		win:Show()
 	end
 end
